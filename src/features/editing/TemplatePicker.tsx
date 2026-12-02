@@ -215,7 +215,9 @@ export default function TemplatePicker({ view, layers, library, editor, suspende
   if (!effectiveLibrary || effectiveLibrary.symbols.length === 0) return null
   const groups = GROUPS.map((group) => ({
     ...group,
-    symbols: (effectiveLibrary.symbols ?? []).filter((s) => (s.layers ?? []).includes(group.layerKey)),
+    symbols: (effectiveLibrary.symbols ?? []).filter(
+      (s) => (s.layers ?? []).includes(group.layerKey) && !s.labelField,
+    ),
   })).filter((group) => group.symbols.length > 0)
   if (groups.length === 0) return null
 

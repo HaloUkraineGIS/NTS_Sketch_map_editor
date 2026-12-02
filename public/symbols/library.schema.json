@@ -47,6 +47,22 @@
             "type": "boolean",
             "description": "Прихований знак: на карті прозорий, у легенді пропускається. SVG не потрібен."
           },
+          "hideInLegend": {
+            "type": "boolean",
+            "description": "Службовий знак: показується на карті, але не додається до легенди макета друку."
+          },
+          "labelField": {
+            "type": "string",
+            "description": "Поле з текстом підпису: точковий обʼєкт показує текст як label (підпис на карті). Поле має існувати в шарі."
+          },
+          "label": {
+            "type": "object",
+            "description": "Оформлення підпису (колір і розмір шрифту).",
+            "properties": {
+              "size": { "type": "number", "exclusiveMinimum": 0, "description": "Розмір шрифту в пунктах (дефолт 8)." },
+              "color": { "type": "string" }
+            }
+          },
           "color": { "type": "string", "description": "Запасний колір / колір превʼю." },
           "outline": {
             "type": "object",
@@ -87,18 +103,18 @@
               },
                 "markers": {
                   "type": "array",
-                  "description": "Маркери вздовж лінії (tick/tooth/check/chevron/dot) або на вершинах (placement vertices: на кожній вершині і кінцях).",
+                  "description": "Маркери вздовж лінії (tick/tooth/check/chevron/dot/arrow) або на вершинах (placement vertices: на кожній вершині і кінцях; placement end: лише на останній точці).",
                 "items": {
                   "type": "object",
                   "properties": {
-                    "shape": { "type": "string", "enum": ["tick", "tooth-up", "tooth-down", "check-up", "check-down", "chevron", "dot"] },
+                    "shape": { "type": "string", "enum": ["tick", "tooth-up", "tooth-down", "check-up", "check-down", "chevron", "dot", "arrow"] },
                     "color": { "type": "string" },
                     "size": { "type": "number" },
                     "interval": { "type": "number" },
                     "alongOffset": { "type": "number" },
                     "offset": { "type": "number", "description": "Перпендикулярний зсув маркера від лінії, точки; для tick — яка сторона." },
                     "thickness": { "type": "number" },
-                    "placement": { "type": "string", "enum": ["along", "vertices"], "description": "along (дефолт) — через interval; vertices — на кожній вершині і кінцях." }
+                    "placement": { "type": "string", "enum": ["along", "vertices", "end"], "description": "along (дефолт) — через interval; vertices — на кожній вершині і кінцях; end — лише на останній точці, вістря вздовж останнього сегмента." }
                   }
                 }
               },

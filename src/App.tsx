@@ -16,10 +16,12 @@ import {
   markerBox,
 } from './features/symbols/library'
 import type { MapSession } from './arcgis/mapSession'
+import { setAnnotationEditsListener } from './arcgis/annotations'
 import type { CombinedLegend } from './features/legend/combinedLegend'
 import EvidenceTable from './features/evidence/EvidenceTable'
 import TaskSearch from './features/tasks/TaskSearch'
 import TemplatePicker from './features/editing/TemplatePicker'
+import AnnotationTool from './features/editing/AnnotationTool'
 import { CUSTOM_SCALE_MAX, CUSTOM_SCALE_MIN, PORTAL_URL, PRINT_SCALES } from './config'
 import { BASEMAP_OPTIONS, DEFAULT_BASEMAP_ID, DEFAULT_INSET_BASEMAP_ID } from './features/basemap/basemapOptions'
 import InsetScaleSelect from './features/insets/InsetScaleSelect'
@@ -366,6 +368,8 @@ function App() {
   const insetDefsRef = useRef<InsetDef[]>([])
   /** Канонічні графіки бейджів (не змонтовані): розкладаються копіями по вʼю. */
   const badgeGraphicsRef = useRef<Graphic[]>([])
+  /** Які саме графіки бейджів додані в кожен view (щоб прибрати лише їх). */
+  const badgeViewGraphicsRef = useRef(new WeakMap<MapView, Graphic[]>())
   /** Посередник на rebuild шевронів: самі функції оголошено нижче за місцем виклику. */
   const rebuildPowerlineArrowsRef = useRef<((code: string) => Promise<void>) | null>(null)
   const rebuildPowerlineArrowsForViewRef = useRef<((view: MapView, code: string) => Promise<void>) | null>(null)
@@ -627,6 +631,7 @@ function App() {
       cancelled = true
       destroyInsetViews()
       badgeGraphicsRef.current = []
+      badgeViewGraphicsRef.current = new WeakMap()
       created?.destroy()
       sessionRef.current = null
       printInitRef.current = false
@@ -917,6 +922,32 @@ function App() {
     await syncBasemapPolicy()
   }
 
+  /** Тексти підписів topoPoint — окрема графіка, не LabelClass (див. annotationLabels.ts). */
+  const syncAnnotationLabels = useCallback(async (code: string) => {
+    const session = sessionRef.current
+    if (!session) return
+    const views = [session.editView, session.printView]
+      .filter((view): view is MapView => !!view)
+    const { rebuildAnnotationLabels } = await import('./features/annotations/annotationLabels')
+    await rebuildAnnotationLabels(views, session.layers.topoPoint ?? null, session.library, code)
+  }, [])
+
+  // Початковий показ підписів і реакція на зміну завдання.
+  useEffect(() => {
+    if (!sessionReady) return
+    void syncAnnotationLabels(taskCode)
+  }, [sessionReady, taskCode, syncAnnotationLabels])
+
+  // Після будь-яких applyEdits topoPoint (Editor/кнопка підпису) перебудовуємо
+  // тексти, щоб вони не відставали від геометрії/нового тексту.
+  useEffect(() => {
+    if (!sessionReady) return
+    setAnnotationEditsListener(() => {
+      void syncAnnotationLabels(taskCode)
+    })
+    return () => setAnnotationEditsListener(null)
+  }, [sessionReady, taskCode, syncAnnotationLabels])
+
   /**
    * Цифри варіантів evidence поверх знаків: один код з 2+ описами нумерується
    * (та сама нумерація, що в легенді). Текстовий оверлей у graphics кожного вʼю:
@@ -925,19 +956,26 @@ function App() {
    */
   const rebuildEvidenceBadges = useCallback(async (code: string) => {
     const session = sessionRef.current
+    const removeBadges = (view: MapView) => {
+      const previous = badgeViewGraphicsRef.current.get(view)
+      if (!previous?.length) return
+      badgeViewGraphicsRef.current.delete(view)
+      try {
+        view.graphics.removeMany(previous)
+      } catch {
+        /* вʼю знищено */
+      }
+    }
     const clearViews = () => {
       if (!session) return
       const views = [session.editView, session.printView, ...Object.values(insetViewsRef.current)]
       for (const view of views) {
         if (!view) continue
-        try {
-          view.graphics.removeAll()
-        } catch {
-          /* вʼю знищено */
-        }
+        removeBadges(view)
       }
     }
     badgeGraphicsRef.current = []
+    await syncAnnotationLabels(code).catch(() => undefined)
     try {
       if (!session || !code) {
         clearViews()
@@ -1019,8 +1057,10 @@ function App() {
         .filter((view): view is MapView => !!view)
       for (const view of views) {
         try {
-          view.graphics.removeAll()
-          view.graphics.addMany(graphics.map((graphic) => graphic.clone()))
+          removeBadges(view)
+          const clones = graphics.map((graphic) => graphic.clone())
+          view.graphics.addMany(clones)
+          badgeViewGraphicsRef.current.set(view, clones)
         } catch {
           /* вʼю знищено */
         }
@@ -1028,7 +1068,7 @@ function App() {
     } catch {
       /* бейджі необовʼязкові — карта і легенда працюють без них */
     }
-  }, [])
+  }, [syncAnnotationLabels])
 
   const applyTask = useCallback(async (code: string) => {
     const current = sessionRef.current
@@ -1476,6 +1516,8 @@ function App() {
   }, [notice])
 
   /** Живе оновлення знаків після ручних правок library.json/SVG: без перезавантаження вкладки. */
+  // Кнопку «Оновити знаки» прибрано з UI, але функціонал лишаємо: ручний
+  // виклик з консолі браузера — window.reloadSketchSymbols().
   async function reloadSymbols() {
     const session = sessionRef.current
     if (!session || symbolsBusy) return
@@ -1506,6 +1548,19 @@ function App() {
       setSymbolsBusy(false)
     }
   }
+
+  // Актуальна версія reloadSymbols для ручного виклику (кнопки в UI вже немає).
+  const reloadSymbolsRef = useRef(reloadSymbols)
+  useEffect(() => {
+    reloadSymbolsRef.current = reloadSymbols
+  })
+  useEffect(() => {
+    const scope = window as unknown as { reloadSketchSymbols?: () => Promise<void> }
+    scope.reloadSketchSymbols = () => reloadSymbolsRef.current()
+    return () => {
+      delete scope.reloadSketchSymbols
+    }
+  }, [])
 
   async function exportJpeg() {
     const current = sessionRef.current
@@ -2449,14 +2504,17 @@ function App() {
               disabled={!sessionReady}
               onSelect={(code) => void applyTask(code)}
             />
-            <button
-              className="button button-secondary symbols-reload"
-              onClick={() => void reloadSymbols()}
-              disabled={!sessionReady || symbolsBusy}
-              title="Перечитати library.json і SVG-файли, перебудувати знаки без перезавантаження вкладки"
-            >
-              {symbolsBusy ? <span className="spinner" /> : '↻'} Оновити знаки
-            </button>
+            {editSession && editMapView && (
+              <AnnotationTool
+                view={editMapView}
+                layer={editSession.layers.topoPoint ?? null}
+                taskCode={taskCode}
+                editor={editSession.editor}
+                suspended={tab !== 'edit'}
+                onError={(message) => setNotice({ kind: 'error', message })}
+                onSaved={() => void syncAnnotationLabels(taskCode)}
+              />
+            )}
             {/* ТИМЧАСОВО приховано для порівняння зі штатним створенням Editor.
                 Щоб повернути: SHOW_TEMPLATE_PICKER → true (і addEnabled: false в mapSession). */}
             {editSession && SHOW_TEMPLATE_PICKER && (

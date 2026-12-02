@@ -55,9 +55,31 @@ function check() {
     if (typeof symbol.name !== 'string' || !symbol.name) {
       errors.push(`${symbol.code}: порожній name.`)
     }
+    if (symbol.hideInLegend !== undefined && typeof symbol.hideInLegend !== 'boolean') {
+      errors.push(`${symbol.code}: hideInLegend має бути boolean.`)
+    }
     const geometry = symbol.geometry ?? 'point'
     if (!GEOMETRIES.has(geometry)) {
       errors.push(`${symbol.code}: невідома geometry ${geometry}.`)
+    }
+    if (symbol.labelField !== undefined) {
+      if (typeof symbol.labelField !== 'string' || !symbol.labelField) {
+        errors.push(`${symbol.code}: labelField має бути непорожнім рядком.`)
+      } else if (geometry !== 'point') {
+        errors.push(`${symbol.code}: labelField підтримується лише для точок.`)
+      }
+    }
+    if (symbol.label !== undefined) {
+      if (typeof symbol.label !== 'object' || symbol.label === null) {
+        errors.push(`${symbol.code}: label має бути обʼєктом.`)
+      } else {
+        if (symbol.label.size !== undefined && !(symbol.label.size > 0)) {
+          errors.push(`${symbol.code}: label.size має бути > 0.`)
+        }
+        if (symbol.label.color !== undefined && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(symbol.label.color)) {
+          errors.push(`${symbol.code}: label.color має бути hex (#rgb/#rrggbb).`)
+        }
+      }
     }
     if (!Array.isArray(symbol.layers) || symbol.layers.length === 0) {
       errors.push(`${symbol.code}: порожній layers — знак ніде не зʼявиться.`)
@@ -97,14 +119,14 @@ function check() {
             errors.push(`${symbol.code}: strokes[${index}].dash — масив додатних чисел.`)
           }
         })
-        const shapes = new Set(['tick', 'tooth-up', 'tooth-down', 'check-up', 'check-down', 'chevron', 'dot'])
+        const shapes = new Set(['tick', 'tooth-up', 'tooth-down', 'check-up', 'check-down', 'chevron', 'dot', 'arrow'])
         markers.forEach((marker, index) => {
           if (!shapes.has(marker.shape)) errors.push(`${symbol.code}: markers[${index}].shape невідомий.`)
           if (!(marker.size > 0)) errors.push(`${symbol.code}: markers[${index}].size має бути > 0.`)
-          if (marker.placement !== undefined && marker.placement !== 'along' && marker.placement !== 'vertices') {
-            errors.push(`${symbol.code}: markers[${index}].placement має бути along або vertices.`)
+          if (marker.placement !== undefined && marker.placement !== 'along' && marker.placement !== 'vertices' && marker.placement !== 'end') {
+            errors.push(`${symbol.code}: markers[${index}].placement має бути along, vertices або end.`)
           }
-          if (marker.placement !== 'vertices' && !(marker.interval > 0)) {
+          if (marker.placement !== 'vertices' && marker.placement !== 'end' && !(marker.interval > 0)) {
             errors.push(`${symbol.code}: markers[${index}].interval має бути > 0.`)
           }
           if (marker.offset !== undefined && typeof marker.offset !== 'number') {

@@ -645,8 +645,9 @@ export async function getCombinedLegend(
     const evidenceRows = [] as { row: EvidenceLegendRow; badge: number | null }[]
     for (const group of groups.values()) {
       const lib = findLibrarySymbol(library, group.symbol)
-      // Прихований знак: ні патча, ні підпису в легенді.
-      if (lib?.hidden) continue
+      // Прихований знак — ні патча, ні підпису; службовий (hideInLegend) —
+      // на карті є, але в легенді теж не показується.
+      if (lib?.hidden || lib?.hideInLegend) continue
       if (!lib && group.symbol) {
         warnings.push(`Невідомий symbol_code «${group.symbol}» (${group.count} об.). Додайте знак у symbols/library.json.`)
       }
@@ -716,7 +717,9 @@ export async function getCombinedLegend(
     ].slice(0, 100)
     for (const code of codes) {
       const entry = entries.find((e) => e.code === code)
-      if (entry?.hidden) continue
+      // hidden — невидимий на карті; hideInLegend — службовий знак (підкладка,
+      // стрілка напрямку), який на карті є, але пояснення в легенді не потребує.
+      if (entry?.hidden || entry?.hideInLegend) continue
       if (!entry) warnings.push(`У шарі ${layerKey} код поза бібліотекою: ${code}.`)
       // Точки: raw SVG без PNG-прокладки з інсетом — інакше патч виходить
       // на ~16% меншим за PictureMarker на карті (та сама viewBox-графіка,

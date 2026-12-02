@@ -3,6 +3,11 @@ import type FeatureLayer from '@arcgis/core/layers/FeatureLayer.js'
 import type MapView from '@arcgis/core/views/MapView.js'
 import type { LayerKey } from './mapSession'
 import { surveyedLineTaskField } from './surveyedLine'
+import {
+  ANNOTATION_SYMBOL_CODE,
+  annotationSymbolField,
+  annotationTaskField,
+} from './annotations'
 
 const childLayers: Partial<Record<LayerKey, LayerKey>> = {
   evidence: 'task',
@@ -125,6 +130,7 @@ export async function filterLayersByTask(
   taskView.filter = { where: `${codeField} = ${sqlLiteral(code)}` }
   await applyRelatedFilter(view, layers, 'task', taskGlobalIds)
   await applySurveyedLineFilter(view, layers, code)
+  await applyAnnotationFilter(view, layers, code)
   return taskGlobalIds
 }
 
@@ -143,6 +149,31 @@ async function applySurveyedLineFilter(
   const layerView = await view.whenLayerView(layer)
   if (!('filter' in layerView)) return
   layerView.filter = field ? { where: `${field} = ${sqlLiteral(code)}` } : null
+}
+
+/**
+ * Підписи topoPoint привʼязані до task_code. Решта топо-точок лишається
+ * глобальною (як і до підписів): фільтр ховає лише чужі анотації.
+ * Якщо полів немає — шар не фільтруємо взагалі.
+ */
+async function applyAnnotationFilter(
+  view: MapView,
+  layers: Partial<Record<LayerKey, FeatureLayer>>,
+  code: unknown,
+) {
+  const layer = layers.topoPoint
+  if (!layer) return
+  const taskField = annotationTaskField(layer)
+  const symbolField = annotationSymbolField(layer)
+  const layerView = await view.whenLayerView(layer)
+  if (!('filter' in layerView)) return
+  if (!taskField || !symbolField) {
+    layerView.filter = null
+    return
+  }
+  layerView.filter = {
+    where: `(${taskField} = ${sqlLiteral(code)} OR ${taskField} IS NULL OR ${symbolField} <> '${ANNOTATION_SYMBOL_CODE}' OR ${symbolField} IS NULL)`,
+  }
 }
 
 export async function zoomToTaskPolygons(

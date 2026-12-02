@@ -24,6 +24,9 @@ export const EVIDENCE_HIDDEN_CODE = 'EVID_HIDDEN'
  * Експортний upscale (300/96) робить решту — знаки НЕ пре-масштабуємо під dpi. */
 export const POINT_BASE_PX = 17
 
+/** Прозора зона кліку для підписів (labelField): більша за базовий знак. */
+export const LABEL_HIT_SCALE = 1.4
+
 export type SymbolGeometry = 'point' | 'line' | 'polygon'
 
 export type LibrarySymbol = {
@@ -41,6 +44,22 @@ export type LibrarySymbol = {
    * пропускається. Вибирається в таблиці/шаблонах для точок без знака.
    */
   hidden?: boolean
+  /**
+   * Службовий знак: показується на карті, але не потрапляє до легенди
+   * макета друку (наприклад, чорна лінія-підкладка або стрілка напрямку).
+   */
+  hideInLegend?: boolean
+  /**
+   * Поле з текстом підпису. Точковий обʼєкт не малює значок, а показує
+   * текст як підпис на карті (окремою графікою, див. annotationLabels.ts).
+   */
+  labelField?: string
+  /** Оформлення підпису: розмір у пунктах і колір. */
+  label?: {
+    /** Розмір шрифту в пунктах (дефолт 8). */
+    size?: number
+    color?: string
+  }
   color?: string
   outline?: { color?: string; width?: number; style?: 'solid' | 'dash' | 'dot' | 'dash-dot' }
   /** Проста лінія для лінійних знаків (fallback, коли нема pattern). */
@@ -91,13 +110,14 @@ export type LinePatternStroke = {
  * Маркер вздовж лінії: tick — поперечка через лінію (size = повна довжина);
  * tooth-up/down — замкнутий трикутник; check-up/down — відкрита галочка
  * вершиною на лінії (size = висота); chevron — шеврон «>» за напрямом лінії
- * (size = довжина); dot — заповнений круг (size = діаметр).
+ * (size = довжина); dot — заповнений круг (size = діаметр); arrow — стрілка
+ * на кінці лінії, орієнтована за останнім сегментом (size = довжина).
  * interval — період (для along), alongOffset — зсув уздовж лінії,
- * offset — перпендикулярний зсув (яка сторона), placement — along (дефолт)
- * або vertices (на кожній вершині і кінцях).
+ * offset — перпендикулярний зсув (яка сторона), placement — along (дефолт),
+ * vertices (на кожній вершині і кінцях) або end (лише на останній точці).
  */
 export type LinePatternMarker = {
-  shape: 'tick' | 'tooth-up' | 'tooth-down' | 'check-up' | 'check-down' | 'chevron' | 'dot'
+  shape: 'tick' | 'tooth-up' | 'tooth-down' | 'check-up' | 'check-down' | 'chevron' | 'dot' | 'arrow'
   color?: string
   size?: number
   interval?: number
@@ -105,7 +125,7 @@ export type LinePatternMarker = {
   thickness?: number
   /** Перпендикулярний зсув маркера від лінії, точки (для tick — яка сторона). */
   offset?: number
-  placement?: 'along' | 'vertices'
+  placement?: 'along' | 'vertices' | 'end'
 }
 
 export type LinePattern = {
@@ -535,6 +555,19 @@ function cimMarkerGraphic(
       }),
     }
   }
+  if (marker.shape === 'arrow') {
+    // Стрілка на кінці лінії: вістря в локальному нулі, тобто рівно на
+    // останній вершині, а тіло йде назад уздовж лінії (-X). Локальна вісь +X
+    // при angleToLine дивиться вперед, тому вістря орієнтується за останнім
+    // сегментом. Довжина стрілки = size.
+    const halfW = size * 0.45
+    return {
+      geometry: {
+        rings: [[[-size, -halfW], [0, 0], [-size, halfW], [-size, -halfW]]],
+      },
+      symbol: wrapArea({ type: 'CIMSolidFill', enable: true, color }),
+    }
+  }
   if (marker.shape === 'tick') {
     const half = size / 2
     const thick = (marker.thickness && marker.thickness > 0 ? marker.thickness : size * 0.35) / 2
@@ -689,23 +722,37 @@ export function buildCimLineSymbol(entry: LibrarySymbol): CIMSymbol {
     // Шаблон — один крок: рушій ставить маркер на КОЖНОМУ кроці, тож пара
     // [маркер, проміжок] давала б пари через інтервал. Рівний крок — одне число.
     // Вершини — окремий плейсмент (крапки/маркери на кожній вершині і кінцях).
-    const placement = (marker.placement ?? 'along') === 'vertices'
+    const placementMode = marker.placement ?? 'along'
+    const placement = placementMode === 'vertices'
       ? { type: 'CIMMarkerPlacementOnVertices', enable: true }
-      : {
-        type: 'CIMMarkerPlacementAlongLineSameSize',
-        enable: true,
-        placementTemplate: [interval],
-        // Завжди NoConstraint: дефолт WithHalfGap ігнорує offsetAlongLine, а різні
-        // режими в сусідніх рядах зʼїдали б відносний зсув (старт відрізнявся б
-        // рівно на зсув — ряди злипались назад у паралель).
-        endings: 'NoConstraint',
-        ...(marker.alongOffset ? { offsetAlongLine: marker.alongOffset } : {}),
-        ...(marker.offset ? { offset: marker.offset } : {}),
-      }
+      : placementMode === 'end'
+        ? {
+          type: 'CIMMarkerPlacementAtExtremities',
+          enable: true,
+          // +X локальної осі маркера — уздовж останнього сегмента, тому
+          // вістря стрілки автоматично дивиться в напрямку кінця лінії.
+          angleToLine: true,
+          extremityPlacement: 'JustEnd',
+        }
+        : {
+          type: 'CIMMarkerPlacementAlongLineSameSize',
+          enable: true,
+          placementTemplate: [interval],
+          // Завжди NoConstraint: дефолт WithHalfGap ігнорує offsetAlongLine, а
+          // різні режими в сусідніх рядах зʼїдали б відносний зсув (старт відрізнявся б
+          // рівно на зсув — ряди злипались назад у паралель).
+          endings: 'NoConstraint',
+          ...(marker.alongOffset ? { offsetAlongLine: marker.alongOffset } : {}),
+          ...(marker.offset ? { offset: marker.offset } : {}),
+        }
+    // Для стрілки на кінці кадр симетричний навколо вістря (нуль), а сам
+    // маркер удвічі більший за довжину стрілки: кадр [-size, size] масштабується
+    // в size*2 точок, тож тіло стрілки лишається довжиною size.
+    const markerSize = placementMode === 'end' ? size * 2 : size
     symbolLayers.push({
       type: 'CIMVectorMarker',
       enable: true,
-      size,
+      size: markerSize,
       markerPlacement: placement,
       frame: { xmin: -size, ymin: -size, xmax: size, ymax: size } as unknown as Extent,
       markerGraphics: [cimMarkerGraphic(marker, entry.color)],
@@ -911,12 +958,15 @@ export async function applyLibraryRenderers(
               // Прихований знак: повністю прозорий маркер — точки лишаються
               // клікабельними/редагованими, але їх не видно на карті.
               if (symbol.hidden) {
+                // Підписи (labelField) отримують більшу прозору зону кліку:
+                // точку не видно, тож по ній має бути легко влучити.
+                const hitScale = symbol.labelField ? LABEL_HIT_SCALE : 0.64
                 uniqueValueInfos.push({
                   value: symbol.code,
                   label: symbol.name,
                   symbol: new SimpleMarkerSymbol({
                     color: [0, 0, 0, 0],
-                    size: `${markerPx * 0.64}px`,
+                    size: `${markerPx * hitScale}px`,
                     outline: { color: [0, 0, 0, 0], width: 1 },
                   }),
                 })
@@ -1347,6 +1397,9 @@ function drawLinePattern(
     if (marker.shape === 'chevron') {
       return [offset - size * 0.35, offset + size * 0.35] as const
     }
+    if (marker.shape === 'arrow') {
+      return [offset - size * 0.45, offset + size * 0.45] as const
+    }
     const direction = marker.shape === 'check-up' || marker.shape === 'tooth-up' ? -1 : 1
     const far = offset + direction * size
     return [Math.min(offset, far), Math.max(offset, far)] as const
@@ -1397,14 +1450,28 @@ function drawLinePattern(
     const shift = (marker.alongOffset ?? 0) * offsetScale
     // Додатний offset — той самий бік, що й у CIM (для горизонтальної лінії).
     const markerCy = cy + (marker.offset ?? 0) * offsetScale
-    // Вершини: схематично — на кінцях зразка.
+    // Вершини: схематично — на кінцях зразка; end — лише на правому кінці.
     const xs: number[] = marker.placement === 'vertices'
       ? [x0, x1]
-      : Array.from(
-        { length: Math.max(0, Math.floor((x1 - x0 - shift) / interval) + 1) },
-        (_, index) => x0 + shift + index * interval,
-      )
-    if (marker.shape === 'dot') {
+      : marker.placement === 'end'
+        ? [x1]
+        : Array.from(
+          { length: Math.max(0, Math.floor((x1 - x0 - shift) / interval) + 1) },
+          (_, index) => x0 + shift + index * interval,
+        )
+    if (marker.shape === 'arrow') {
+      // Стрілка на кінці зразка: вістря в x1, основа — ліворуч.
+      const halfW = size * 0.45
+      context.fillStyle = color
+      for (const x of xs) {
+        context.beginPath()
+        context.moveTo(x, markerCy)
+        context.lineTo(x - size, markerCy - halfW)
+        context.lineTo(x - size, markerCy + halfW)
+        context.closePath()
+        context.fill()
+      }
+    } else if (marker.shape === 'dot') {
       context.fillStyle = color
       for (const x of xs) {
         context.beginPath()
@@ -1536,6 +1603,9 @@ export async function applyLayerTemplates(
     try {
       const templates: FeatureTemplateProperties[] = []
       for (const symbol of symbols) {
+        // Підписи створюються окремим інструментом (потрібен текст), а не
+        // геометричним шаблоном: інакше Editor плодить невидимі точки без тексту.
+        if (symbol.labelField) continue
         try {
           const imageData = await buildLegendPatch(symbol)
           templates.push({

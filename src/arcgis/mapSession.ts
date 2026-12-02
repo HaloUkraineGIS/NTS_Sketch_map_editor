@@ -16,6 +16,13 @@ import { DEFAULT_BASEMAP_ID, type BasemapId } from '../features/basemap/basemapO
 import { allInsetBasemapLayers, createInsetBasemapLayers, type InsetBasemapLayers } from '../features/basemap/basemap'
 import type { EvidenceLibrary } from '../features/symbols/library'
 import { surveyedLineTaskField, wireSurveyedLineTaskCode } from './surveyedLine'
+import {
+  ANNOTATION_SYMBOL_CODE,
+  ANNOTATION_TEXT_FIELD,
+  annotationSymbolField,
+  annotationTextField,
+  wireAnnotationTaskCode,
+} from './annotations'
 
 export type LayerKey = keyof typeof LAYER_URLS
 export type MapSession = {
@@ -223,14 +230,39 @@ export async function createMapSession(
     )
   }
 
+  // Підписи користувача (topoPoint + annotation): task_code дописуємо лише їм,
+  // решта топо-точок лишається глобальною, як і була.
+  if (layers.topoPoint) {
+    if (annotationTextField(layers.topoPoint)) {
+      wireAnnotationTaskCode(layers.topoPoint, () => selectedTaskCode)
+    } else {
+      symbolWarnings.push(
+        'У шарі topoPoint не знайдено поле annotation — створення підписів недоступне. Додайте String(100) у сервісі.',
+      )
+    }
+  }
+
   const topoKeys: LayerKey[] = ['topoPoint', 'topoLines', 'topoPolygons']
   // Поля, які застосунок заповнює сам і не показує у формі Editor.
   const editorHiddenFields: Partial<Record<LayerKey, string[]>> = {
-    topoPoint: ['symbol_code'],
+    topoPoint: ['symbol_code', 'task_code'],
     topoLines: ['symbol_code'],
     topoPolygons: ['symbol_code'],
     surveyedLine: ['task_code'],
   }
+  // Поле підпису показуємо лише для TOPO_ANNOTATION: решті топо-точок воно
+  // ні до чого. symbol_code у формі прихований, але в атрибутах є — вираз
+  // працює і для створення (prototype шаблону), і для редагування.
+  const topoPointSymbolField = layers.topoPoint ? annotationSymbolField(layers.topoPoint) : undefined
+  const editorFieldVisibility: Partial<Record<LayerKey, Record<string, string>>> =
+    layers.topoPoint && topoPointSymbolField
+      ? {
+          topoPoint: {
+            [ANNOTATION_TEXT_FIELD.toLowerCase()]:
+              `$feature.${topoPointSymbolField} == '${ANNOTATION_SYMBOL_CODE}'`,
+          },
+        }
+      : {}
   // Порядок у панелі Editor: Surveyed line, полігони, лінії, точки. Решта шарів
   // (переважно read-only) іде після них у порядку WebMap.
   const editorEditableKeys: LayerKey[] = ['surveyedLine', 'topoPolygons', 'topoLines', 'topoPoint']
@@ -243,6 +275,7 @@ export async function createMapSession(
     layer: FeatureLayer,
     key: LayerKey,
     hiddenNames: string[],
+    visibility: Record<string, string> = {},
   ): FormTemplate | null => {
     try {
       const hiddenFields = hiddenNames
@@ -255,7 +288,12 @@ export async function createMapSession(
         if (layer.globalIdField && field.name === layer.globalIdField) continue
         if (field.editable === false) continue
         if (hidden.has(field.name)) continue
-        elements.push(new FieldElement({ fieldName: field.name, label: field.alias || field.name }))
+        const visibilityExpression = visibility[field.name.toLowerCase()]
+        elements.push(new FieldElement({
+          fieldName: field.name,
+          label: field.alias || field.name,
+          ...(visibilityExpression ? { visibilityExpression } : {}),
+        }))
       }
       if (!elements.length && hiddenFields.length) {
         const hiddenField = hiddenFields[0]
@@ -300,6 +338,7 @@ export async function createMapSession(
         layer,
         layerKey,
         editorHiddenFields[layerKey] ?? [],
+        editorFieldVisibility[layerKey] ?? {},
       )
       if (formTemplate) layer.formTemplate = formTemplate
       return [{
@@ -325,6 +364,7 @@ export async function createMapSession(
         layer,
         key,
         editorHiddenFields[key] ?? [],
+        editorFieldVisibility[key] ?? {},
       )
       if (formTemplate) layer.formTemplate = formTemplate
     }
