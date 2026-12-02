@@ -7,8 +7,16 @@ export const BASEMAP_OPTIONS = [
 
 export type BasemapId = (typeof BASEMAP_OPTIONS)[number]['id']
 
+/** Підклад інсет-карт LM/BM: окрім звичайних, можна взагалі без підкладу. */
+export const INSET_BASEMAP_OPTIONS = [
+  { id: 'none', label: 'Без базової карти' },
+  ...BASEMAP_OPTIONS,
+] as const
+
+export type InsetBasemapId = (typeof INSET_BASEMAP_OPTIONS)[number]['id']
+
 /** Стартовий підклад редагування (детерміновано замість авторського з WebMap). */
 export const DEFAULT_BASEMAP_ID: BasemapId = 'topo-vector'
 
-/** Підклад інсет-карт LM/BM (той самий вибір, що в редагуванні). */
-export const DEFAULT_INSET_BASEMAP_ID: BasemapId = 'osm'
+/** Інсети LM/BM за замовчуванням без підкладу — лише топо-обʼєкти користувача. */
+export const DEFAULT_INSET_BASEMAP_ID: InsetBasemapId = 'none'

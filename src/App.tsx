@@ -23,7 +23,13 @@ import TaskSearch from './features/tasks/TaskSearch'
 import TemplatePicker from './features/editing/TemplatePicker'
 import AnnotationTool from './features/editing/AnnotationTool'
 import { CUSTOM_SCALE_MAX, CUSTOM_SCALE_MIN, PORTAL_URL, PRINT_SCALES } from './config'
-import { BASEMAP_OPTIONS, DEFAULT_BASEMAP_ID, DEFAULT_INSET_BASEMAP_ID } from './features/basemap/basemapOptions'
+import {
+  BASEMAP_OPTIONS,
+  DEFAULT_BASEMAP_ID,
+  DEFAULT_INSET_BASEMAP_ID,
+  INSET_BASEMAP_OPTIONS,
+  type InsetBasemapId,
+} from './features/basemap/basemapOptions'
 import InsetScaleSelect from './features/insets/InsetScaleSelect'
 import { a4Dimensions, drawUtmGrid, GRID_LABEL_ANCHOR_MM, type PrintFrame } from './features/print-layout/grid'
 import { defaultScaleBarPos, scaleBarDataUrl, scaleBarSpec } from './features/print-layout/scaleBar'
@@ -342,10 +348,10 @@ function App() {
   const [exporting, setExporting] = useState(false)
   const [symbolsBusy, setSymbolsBusy] = useState(false)
   // Підклад вкладки редагування (селектор вверху справа карти; на друк не впливає:
-  // друк без підкладу взагалі, інсети завжди з топо).
+  // друк без підкладу взагалі, інсети мають власний вибір — за замовчуванням без підкладу).
   const [basemapId, setBasemapId] = useState<string>(DEFAULT_BASEMAP_ID)
-  // Підклад інсет-карт LM/BM (селектор у макеті друку; той самий список).
-  const [insetBasemapId, setInsetBasemapId] = useState<string>(DEFAULT_INSET_BASEMAP_ID)
+  // Підклад інсет-карт LM/BM (селектор у макеті друку; окремий список із «Без базової карти»).
+  const [insetBasemapId, setInsetBasemapId] = useState<InsetBasemapId>(DEFAULT_INSET_BASEMAP_ID)
   const zoneWkidRef = useRef(zoneWkid)
   const scaleRef = useRef(scale)
   const tabRef = useRef<Tab>('edit')
@@ -842,34 +848,14 @@ function App() {
     })
   }, [])
 
-  /** Авто-масштаб інсета: точка + полігони в кадрі (округлення вгору до 1000;
-   * ручний вибір зі списку діє до наступної таски — як у головної карти). */
+  /** Інсет: центр — LM/BM-точка, масштаб — вибраний у списку. Полігони
+   * завдання лише показуються, але у визначенні масштабу не беруть участі. */
   const fitInsetView = useCallback(async (view: MapView, def: InsetDef, center: Point) => {
-    const session = sessionRef.current
-    if (!session) return
-    const fallback = def.kind === 'lm' ? insetScalesRef.current.lm : insetScalesRef.current.bm
+    const scale = def.kind === 'lm' ? insetScalesRef.current.lm : insetScalesRef.current.bm
     try {
-      const { insetContentExtent } = await import('./features/insets/insetContent')
-      const extent = await insetContentExtent(session.layers, taskIdsRef.current, center)
-      if (!extent || !view.width || !view.height || extent.width <= 0 || extent.height <= 0) {
-        throw new Error('no extent')
-      }
-      const need = Math.max(
-        extent.width / (view.width * 0.0254 / 96),
-        extent.height / (view.height * 0.0254 / 96),
-      )
-      const fitted = Math.max(1000, Math.ceil(need / 1000) * 1000)
-      setInsetScales((prev) => {
-        const key = def.kind === 'lm' ? 'lm' : 'bm'
-        return prev[key] === fitted ? prev : { ...prev, [key]: fitted }
-      })
-      await view.goTo({ center: extent.center, scale: fitted }, { animate: false }).catch(() => {})
+      await view.goTo({ center, scale }, { animate: false })
     } catch {
-      try {
-        await view.goTo({ center, scale: fallback }, { animate: false })
-      } catch {
-        /* перервано новішим goTo або вʼю знищено */
-      }
+      /* перервано новішим goTo або вʼю знищено */
     }
   }, [])
 
@@ -916,8 +902,10 @@ function App() {
   }
 
   /** Підклад інсет-карт LM/BM зі списку в макеті друку (редагування не чіпає). */
-  async function changeInsetBasemap(id: string) {
+  async function changeInsetBasemap(id: InsetBasemapId) {
     if (!sessionRef.current) return
+    // Ref оновлюємо одразу: syncBasemapPolicy читає його до наступного рендера.
+    insetBasemapIdRef.current = id
     setInsetBasemapId(id)
     await syncBasemapPolicy()
   }
@@ -926,8 +914,11 @@ function App() {
   const syncAnnotationLabels = useCallback(async (code: string) => {
     const session = sessionRef.current
     if (!session) return
-    const views = [session.editView, session.printView]
-      .filter((view): view is MapView => !!view)
+    const views = [
+      session.editView,
+      session.printView,
+      ...Object.values(insetViewsRef.current),
+    ].filter((view): view is MapView => !!view)
     const { rebuildAnnotationLabels } = await import('./features/annotations/annotationLabels')
     await rebuildAnnotationLabels(views, session.layers.topoPoint ?? null, session.library, code)
   }, [])
@@ -1230,13 +1221,16 @@ function App() {
     }
   }, [insetMove, insets])
 
-  // Шеврони ЛЕП: оновлення при зупинці вʼю редагування/друку (пан/зум міняє кадр запиту).
-  // Інсети не стежимо: тополінії там сховані, шевронів нема.
+  // Шеврони ЛЕП: оновлення при зупинці вʼю редагування/друку/інсетів
+  // (пан/зум міняє кадр запиту; в інсетах тополінії тепер видимі).
   useEffect(() => {
     const session = sessionRef.current
     if (!sessionReady || !session) return
-    const views = [session.editView, session.printView]
-      .filter((view): view is MapView => !!view)
+    const views = [
+      session.editView,
+      session.printView,
+      ...Object.values(insetViewsRef.current),
+    ].filter((view): view is MapView => !!view)
     let alive = true
     const timers = new Map<MapView, number>()
     const handles = views.map((view) => reactiveUtils.watch(
@@ -1353,13 +1347,17 @@ function App() {
       // раніше пропускала sync — і після показу прихованої вкладки LayerView
       // міг лишитися з усіма підкладами (серед них — World Topo).
       await syncBasemapPolicy()
+      if (!alive) return
+      // Підписи й шеврони ЛЕП — після створення вʼю (топошари в інсетах видимі).
+      await syncAnnotationLabels(taskCode)
+      await rebuildPowerlineArrowsRef.current?.(taskCode)
     })().catch((error: unknown) => {
       if (alive) setNotice({ kind: 'error', message: describeError(error, 'Не вдалося створити карти LM/BM.') })
     })
     return () => {
       alive = false
     }
-  }, [fitInsetView, insets, insetEnabled, insetFound, sessionReady, syncBasemapPolicy, tab, taskCode])
+  }, [fitInsetView, insets, insetEnabled, insetFound, sessionReady, syncAnnotationLabels, syncBasemapPolicy, tab, taskCode])
 
   // Точний розмір аркуша в px: вписуємо A4-пропорцію в доступне місце.
   // CSS-фолбек навмисно висотний (height:100% + aspect-ratio): пропорція
@@ -1370,10 +1368,9 @@ function App() {
     let retries = 0
     const fit = () => {
       const availW = wrap.clientWidth
-      // Висоту беремо з border-box: при зумі зʼявляється горизонтальний
-      // скролбар і clientHeight меншає на його висоту. Через це базовий
-      // вписувальний масштаб «стрибав» би під час зуму.
-      const availH = wrap.offsetHeight
+      // Скролбари приховані, тому clientHeight не залежить від їхньої появи
+      // і дорівнює внутрішній висоті вікна перегляду.
+      const availH = wrap.clientHeight
       if (!availW || !availH) {
         // Монтування до розкладки: пробуємо ще кілька кадрів, інакше
         // сторінка лишається на CSS-фолбеку без JS-розміру і її гне.
@@ -2074,12 +2071,16 @@ function App() {
     }
   }, [])
 
-  /** Шеврони в редагуванні і друці (в інсетах тополінії сховані — там ні до чого). Навігація — окремо по вʼю (зупинка карти). */
+  /** Шеврони в редагуванні, друці та інсетах LM/BM (там тепер видимі топошари).
+   * Навігація — окремо по вʼю (зупинка карти). */
   const rebuildPowerlineArrows = useCallback(async (code: string) => {
     const session = sessionRef.current
     if (!session) return
-    const views = [session.editView, session.printView]
-      .filter((view): view is MapView => !!view)
+    const views = [
+      session.editView,
+      session.printView,
+      ...Object.values(insetViewsRef.current),
+    ].filter((view): view is MapView => !!view)
     await Promise.all(views.map((view) => rebuildPowerlineArrowsForView(view, code)))
   }, [rebuildPowerlineArrowsForView])
   useEffect(() => {
@@ -2537,7 +2538,7 @@ function App() {
             <button className={`grid-toggle${insetMove ? ' on' : ''}`} onClick={() => setInsetMove((value) => !value)} aria-pressed={insetMove} title="Розблокувати переміщення карт LM/BM по аркушу (панорамування всередині при цьому вимкнено)"><span className="move-mark"><MoveGlyph /></span><div><strong>Переміщення інсетів {insetMove ? 'увімкнено' : 'вимкнено'}</strong><small>{insetMove ? 'Тягніть карти по аркушу' : 'Тягніть вміст усередині карт'}</small></div></button>
             <InsetScaleSelect label="КАРТА LM" value={insetScales.lm} ariaLabel="Масштаб карти LM" onChange={(value) => setInsetScales((prev) => ({ ...prev, lm: value }))} onError={(message) => setNotice({ kind: 'error', message })} />
             <InsetScaleSelect label="МАСШТАБ BM-КАРТ" value={insetScales.bm} ariaLabel="Спільний масштаб BM-карт" onChange={(value) => setInsetScales((prev) => ({ ...prev, bm: value }))} onError={(message) => setNotice({ kind: 'error', message })} />
-            <div className="control-group"><label>БАЗОВА КАРТА LM/BM-КАРТ</label><select value={insetBasemapId} onChange={(event) => void changeInsetBasemap(event.target.value)} aria-label="Підклад карт LM/BM">{BASEMAP_OPTIONS.map((option) => (<option key={option.id} value={option.id}>{option.label}</option>))}</select></div>
+            <div className="control-group"><label>БАЗОВА КАРТА LM/BM-КАРТ</label><select value={insetBasemapId} onChange={(event) => void changeInsetBasemap(event.target.value as InsetBasemapId)} aria-label="Підклад карт LM/BM">{INSET_BASEMAP_OPTIONS.map((option) => (<option key={option.id} value={option.id}>{option.label}</option>))}</select></div>
             <div className="control-group"><label>ПОКАЗУВАТИ НА АРКУШІ BM</label>{insets.some((def) => def.kind === 'bm') ? <div className="inset-checks">{insets.filter((def) => def.kind === 'bm').map((def) => (<label className="inset-check" key={def.id}><input type="checkbox" checked={insetEnabled[def.id] !== false} onChange={() => toggleInset(def.id)} /><span>{def.label}</span></label>))}</div> : <small>{taskCode ? 'BM-точок у завданні нема' : 'Оберіть завдання'}</small>}</div>
             <button className="button button-primary export-button" onClick={() => void exportJpeg()} disabled={!sessionReady || !taskCode || exporting}>{exporting ? <span className="spinner"/> : <DownloadGlyph/>}{exporting ? 'Формування JPEG…' : 'Експортувати в JPEG'}</button>
           </div>

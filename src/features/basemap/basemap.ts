@@ -4,7 +4,7 @@ import OpenStreetMapLayer from '@arcgis/core/layers/OpenStreetMapLayer.js'
 import TileLayer from '@arcgis/core/layers/TileLayer.js'
 import type MapView from '@arcgis/core/views/MapView.js'
 import type WebMap from '@arcgis/core/WebMap.js'
-import type { BasemapId } from './basemapOptions'
+import type { InsetBasemapId } from './basemapOptions'
 
 /**
  * Підклад читається з карти (`map.basemap`), а карти в усіх вʼю спільна —
@@ -19,7 +19,7 @@ import type { BasemapId } from './basemapOptions'
  * Масштаб вʼю — справжній у центрі, екстент інсета малий, тож 1:1000 чесний.
  */
 
-export type InsetBasemapLayers = Record<BasemapId, { base: Layer[]; reference: Layer[] }>
+export type InsetBasemapLayers = Record<InsetBasemapId, { base: Layer[]; reference: Layer[] }>
 
 /**
  * Набори шарів для підкладу інсетів: базові + референсні (підписи поверх даних).
@@ -46,6 +46,8 @@ export function createInsetBasemapLayers(): InsetBasemapLayers {
     title: 'Топо (інсети)',
   })
   return {
+    // «Без базової карти»: жодного шару — інсет показує лише дані.
+    none: { base: [], reference: [] },
     hybrid: { base: [imagery], reference: [boundaries, transportation] },
     osm: { base: [osm], reference: [] },
     'topo-vector': { base: [topo], reference: [] },
@@ -54,7 +56,7 @@ export function createInsetBasemapLayers(): InsetBasemapLayers {
 
 /** Усі шари наборів одним списком (додавання на карту, ховання). */
 export function allInsetBasemapLayers(sets: InsetBasemapLayers): Layer[] {
-  return (Object.keys(sets) as BasemapId[]).flatMap((id) => [...sets[id].base, ...sets[id].reference])
+  return (Object.keys(sets) as InsetBasemapId[]).flatMap((id) => [...sets[id].base, ...sets[id].reference])
 }
 
 /** Підклад вкладки редагування (діє на всю спільну карту). */
@@ -95,7 +97,7 @@ export async function syncBasemapVisibility(args: {
   printView: MapView | null
   insetViews: MapView[]
   insetLayers: InsetBasemapLayers | null
-  insetBasemapId: string
+  insetBasemapId: InsetBasemapId
 }): Promise<void> {
   const { map, editView, printView, insetViews, insetLayers, insetBasemapId } = args
   // Колекції шарів підкладу наповнюються асинхронно після `map.basemap = ...`.
@@ -105,9 +107,8 @@ export async function syncBasemapVisibility(args: {
   const jobs: Promise<unknown>[] = []
   const basemapLayers = basemapLayersOf(map)
   const insetAll = insetLayers ? allInsetBasemapLayers(insetLayers) : []
-  const selected = insetLayers
-    ? [...(insetLayers[insetBasemapId as BasemapId]?.base ?? []), ...(insetLayers[insetBasemapId as BasemapId]?.reference ?? [])]
-    : []
+  const selectedSet = insetLayers ? insetLayers[insetBasemapId] : null
+  const selected = selectedSet ? [...selectedSet.base, ...selectedSet.reference] : []
   const selectedIds = new Set(selected.map((layer) => layer.id))
   // Друк (головна): взагалі без підкладу.
   if (printView) {

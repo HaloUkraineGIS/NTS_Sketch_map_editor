@@ -470,7 +470,7 @@
       "stroke": { "color": "#000000", "width": 0.7, "style": "solid" },
       "pattern": {
         "strokes": [{ "color": "#000000", "width": 0.7 }],
-        "markers": [{ "shape": "arrow", "color": "#000000", "size": 5, "placement": "end" }]
+        "markers": [{ "shape": "arrow", "color": "#000000", "size": 4, "placement": "end" }]
       }
     },
     {

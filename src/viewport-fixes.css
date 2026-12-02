@@ -140,10 +140,10 @@
   box-shadow: none;
 }
 
-/* Верхня смуга під панель зуму перегляду: вона не перекриває аркуш
-   (легенда, штамп і стрілка півночі лишаються видимими повністю). */
+/* Кнопки зуму перегляду — плаваючі поверх аркуша: .paper-wrap більше
+   не резервує верхню смугу, тож аркуш отримує додаткову висоту. */
 .mode-print .paper-wrap {
-  inset: 52px 14px 14px;
+  inset: 14px;
 }
 .panel-block {
   display: contents;
@@ -745,14 +745,22 @@
    UTM-сітка, масштабна лінійка та JPEG не залежать від розміру вікна. */
 .paper-wrap {
   /* Зум перегляду: аркуш може бути більшим за вікно — даємо скрол.
-     stable-gutter тримає ширину незмінною, коли скролбари зʼявляються. */
+     Скролбари ховаємо: у режимі «рука» вони не потрібні, а їхня поява
+     змінювала clientWidth/clientHeight і викликала стрибки вписування. */
   overflow: auto;
-  scrollbar-gutter: stable;
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* старий Edge */
+  overscroll-behavior: contain;
   /* Коли аркуш більший за вікно, він має починатися з лівого/верхнього краю,
      а не центруватися з обрізаним початком. Центрування при 100% робить
      margin: auto у .paper-scale. */
   align-items: flex-start;
   justify-content: flex-start;
+}
+
+.paper-wrap::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .paper-wrap > .paper-scale {
