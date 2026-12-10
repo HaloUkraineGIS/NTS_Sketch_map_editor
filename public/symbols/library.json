@@ -161,9 +161,9 @@
       "geometry": "polygon",
       "layers": ["topoPolygons"],
       "field": "symbol_code",
-      "color": "#000000",
+      "color": "#5d5d5d",
       "outline": { "color": "#545454", "width": 0.5, "style": "dot" },
-      "fill": { "markerSvg": "symbols/topo/forest.svg", "spacingMm": 7, "markerPx": 10, "layout": "grid" }
+      "fill": { "markerSvg": "symbols/topo/forest.svg", "spacingMm": 11, "markerPx": 10, "layout": "grid" }
     },
 
     {

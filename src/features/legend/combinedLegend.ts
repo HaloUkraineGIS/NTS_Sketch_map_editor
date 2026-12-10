@@ -438,43 +438,53 @@ function presentValues(features: { attributes: Record<string, unknown> }[], fiel
   )
 }
 
-// Кеш примусового LM-значення за фільтром (дані taskGeopoint read-only,
+// Кеш примусових значень LM/BM за фільтром (дані taskGeopoint read-only,
 // значення стабільне; легенда перезапитується на кожен рух карти).
-const lmForceCache = new Map<string, Set<string>>()
+const insetForceCache = new Map<string, Set<string>>()
 
 /**
- * Значення renderer-поля LM-точки завдання: LM-інсет є завжди, тож і рядок
- * легенди має бути завжди — навіть коли точка поза кадром головної карти.
- * Тільки для unique-value renderer (реальний випадок taskGeopoint).
+ * Значення renderer-поля точок LM і BM завдання. Інсети LM/BM є завжди (або
+ * коли є BM-точки), тож і рядки легенди мають бути завжди — навіть коли точки
+ * поза кадром головної карти. Тільки для unique-value renderer (реальний
+ * випадок taskGeopoint).
  */
-async function lmForcedValues(view: MapView, layer: FeatureLayer): Promise<Set<string>> {
+async function insetPointForcedValues(view: MapView, layer: FeatureLayer): Promise<Set<string>> {
   try {
     const where = await layerWhere(view, layer)
     const cacheKey = `${layer.id}|||${where}`
-    const cached = lmForceCache.get(cacheKey)
+    const cached = insetForceCache.get(cacheKey)
     if (cached) return cached
     const compute = async (): Promise<Set<string>> => {
       const targets = await getInsetTargets(view, layer)
-      const lm = targets.find((target) => target.kind === 'lm')
-      if (!lm) return new Set()
+      if (targets.length === 0) return new Set()
       const renderer = layer.renderer as unknown as { type?: string; field?: string } | null
       const field = typeof renderer?.field === 'string' ? renderer.field : ''
-      if (!field || renderer?.type !== 'unique-value') return new Set()
+      if (renderer?.type !== 'unique-value') {
+        // Простий renderer: достатньо самого факту LM/BM, щоб рядок шару
+        // не зникав, коли точки поза кадром (символ однаковий для всіх).
+        return targets.length > 0 ? new Set(['__inset_points__']) : new Set()
+      }
+      if (!field) return new Set()
       const realField = layer.fields?.find((f) => f.name.toLowerCase() === field.toLowerCase())?.name
       if (!realField) return new Set()
       const result = await layer.queryFeatures({
-        objectIds: [lm.oid],
+        objectIds: targets.map((target) => target.oid),
         outFields: [realField],
         returnGeometry: false,
       }).catch(() => null)
-      const value = result?.features[0]?.attributes[realField]
-      return value === null || value === undefined || String(value) === '' ? new Set() : new Set([String(value)])
+      const values = new Set<string>()
+      for (const feature of result?.features ?? []) {
+        const value = feature.attributes[realField]
+        if (value === null || value === undefined || String(value) === '') continue
+        values.add(String(value))
+      }
+      return values
     }
     const forced = await compute()
-    lmForceCache.set(cacheKey, forced)
-    if (lmForceCache.size > 25) {
-      const first = lmForceCache.keys().next()
-      if (!first.done) lmForceCache.delete(first.value)
+    insetForceCache.set(cacheKey, forced)
+    if (insetForceCache.size > 25) {
+      const first = insetForceCache.keys().next()
+      if (!first.done) insetForceCache.delete(first.value)
     }
     return forced
   } catch {
@@ -496,8 +506,11 @@ async function taskLayerRows(
   forceValues: Set<string> | null = null,
 ): Promise<TaskLegendRow[]> {
   const where = await layerWhere(view, layer)
+  const hasForced = !!forceValues && forceValues.size > 0
   const count = await layer.queryFeatureCount({ where, geometry: extent }).catch(() => -1)
-  if (count === 0) return []
+  // Точки LM/BM можуть бути поза кадром головної карти, але їхні знаки в
+  // легенді потрібні завжди — тому примусові значення скасовують early-return.
+  if (count === 0 && !hasForced) return []
   const renderer = layer.renderer as unknown as {
     type?: string
     field?: string
@@ -530,7 +543,7 @@ async function taskLayerRows(
           result.features as unknown as { attributes: Record<string, unknown> }[],
           realField,
         )
-        if (present.size === 0) return []
+        if (present.size === 0 && !hasForced) return []
       } catch {
         present = null
       }
@@ -747,7 +760,7 @@ export async function getCombinedLegend(
     }
     try {
       // LM-інсет є завжди — її рядок теж завжди (навіть поза кадром).
-      const force = layerKey === 'taskGeopoint' ? await lmForcedValues(view, layer) : null
+      const force = layerKey === 'taskGeopoint' ? await insetPointForcedValues(view, layer) : null
       rowsPush(task, await taskLayerRows(view, layerKey, layer, extent, warnings, force))
     } catch {
       warnings.push(`Шар ${layerKey}: не вдалося прочитати легенду renderer.`)

@@ -3,7 +3,7 @@ import type MapView from '@arcgis/core/views/MapView.js'
 import Graphic from '@arcgis/core/Graphic.js'
 import { EVIDENCE_ANGLE_FIELD, EVIDENCE_DESCR_FIELD, EVIDENCE_SYMBOL_FIELD } from '../symbols/library'
 
-export const EVIDENCE_PAGE_SIZE = 20
+export const EVIDENCE_QUERY_LIMIT = 1000
 
 export type EvidenceRow = {
   fid: number
@@ -50,28 +50,31 @@ function toRow(attributes: Record<string, unknown>, oidField: string): EvidenceR
   }
 }
 
-export async function queryEvidencePage(
+/**
+ * Усі рядки evidence у поточному фільтрі (той самий порядок — за ObjectID).
+ * Таблиця показує їх в одному списку з прокруткою; ліміт — лише запобіжник
+ * проти випадкового «все evidence світу», для типових 50 записів він не діє.
+ */
+export async function queryEvidenceRows(
   view: MapView,
   layer: FeatureLayer,
-  page: number,
-  pageSize = EVIDENCE_PAGE_SIZE,
-): Promise<{ total: number; rows: EvidenceRow[] }> {
+  limit = EVIDENCE_QUERY_LIMIT,
+): Promise<{ total: number; rows: EvidenceRow[]; truncated: boolean }> {
   const where = await getEvidenceWhere(view, layer)
   const oidField = layer.objectIdField
   const total = await layer.queryFeatureCount({ where })
-  if (total === 0) return { total, rows: [] }
+  if (total === 0) return { total, rows: [], truncated: false }
   const result = await layer.queryFeatures({
     where,
     outFields: ['*'],
     returnGeometry: false,
     orderByFields: [oidField],
-    start: page * pageSize,
-    num: pageSize,
+    num: Math.min(limit, total),
   })
   const rows = result.features
     .map((feature) => toRow(feature.attributes as Record<string, unknown>, oidField))
     .filter((row): row is EvidenceRow => row !== null)
-  return { total, rows }
+  return { total, rows, truncated: total > limit }
 }
 
 export async function saveEvidenceRow(
@@ -96,23 +99,4 @@ export async function saveEvidenceRow(
   if (!first || editError) {
     throw new Error(editError?.message ?? 'Сервіс відхилив оновлення.')
   }
-}
-
-/**
- * Сторінка (0-based) обʼєкта в поточному фільтрі evidence (той самий порядок —
- * за ObjectID, що в пагінації) або -1, якщо обʼєкт поза фільтром.
- */
-export async function findEvidencePage(
-  view: MapView,
-  layer: FeatureLayer,
-  fid: number,
-  pageSize = EVIDENCE_PAGE_SIZE,
-): Promise<number> {
-  const where = await getEvidenceWhere(view, layer)
-  const ids = await layer
-    .queryObjectIds({ where, orderByFields: [layer.objectIdField] })
-    .catch(() => null)
-  if (!ids) return -1
-  const index = ids.indexOf(fid)
-  return index < 0 ? -1 : Math.floor(index / pageSize)
 }

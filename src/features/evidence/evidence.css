@@ -64,6 +64,8 @@
 .evidence-pager {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
 }
 
@@ -82,6 +84,35 @@
 .evidence-pager button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.sort-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sort-header:hover,
+.sort-header.active {
+  color: #1b686b;
+}
+
+.sort-arrow {
+  font-size: 8px;
+  line-height: 1;
+  opacity: 0.55;
+}
+
+.sort-header.active .sort-arrow {
+  opacity: 1;
 }
 
 .header-button {

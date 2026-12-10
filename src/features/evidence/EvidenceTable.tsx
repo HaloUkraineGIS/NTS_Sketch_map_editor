@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import * as reactiveUtils from '@arcgis/core/core/reactiveUtils.js'
 import type Point from '@arcgis/core/geometry/Point.js'
@@ -6,10 +6,8 @@ import type FeatureLayer from '@arcgis/core/layers/FeatureLayer.js'
 import type MapView from '@arcgis/core/views/MapView.js'
 import { EVIDENCE_ANGLE_FIELD, EVIDENCE_DESCR_MAX, EVIDENCE_HIDDEN_CODE, loadEvidenceLibrary, type EvidenceLibrary } from '../symbols/library'
 import {
-  EVIDENCE_PAGE_SIZE,
-  findEvidencePage,
   getEvidenceWhere,
-  queryEvidencePage,
+  queryEvidenceRows,
   saveEvidenceRow,
   type EvidenceRow,
 } from './evidenceData'
@@ -25,6 +23,10 @@ type Props = {
 }
 
 type Draft = { symbol_code: string; symbol_angle: string; legend_decr: string }
+
+type SortKey = 'symbol' | 'angle' | 'descr' | 'category' | 'type' | 'x' | 'y' | 'evidence'
+type SortDir = 'asc' | 'desc'
+type SortState = { key: SortKey; dir: SortDir }
 
 /** Порожньо — без повороту; інакше число 1–360 (0 — північ, за годинниковою). */
 function parseAngle(raw: string): { ok: true; value: number | null } | { ok: false } {
@@ -45,11 +47,21 @@ function categoryLabel(value: string): string {
   return value || '—'
 }
 
+/** Українська форма для кількості записів: 1 запис, 2 записи, 5 записів. */
+function recordsLabel(count: number): string {
+  const tail10 = count % 10
+  const tail100 = count % 100
+  if (tail10 === 1 && tail100 !== 11) return `${count} запис`
+  if (tail10 >= 2 && tail10 <= 4 && (tail100 < 12 || tail100 > 14)) return `${count} записи`
+  return `${count} записів`
+}
+
 export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props) {
   const [library, setLibrary] = useState<EvidenceLibrary | null>(null)
-  const [page, setPage] = useState(0)
   const [total, setTotal] = useState(0)
   const [rows, setRows] = useState<EvidenceRow[]>([])
+  const [truncated, setTruncated] = useState(false)
+  const [sort, setSort] = useState<SortState | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -61,9 +73,7 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
   const highlightRef = useRef<{ remove(): void } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null)
-  // Дзеркала для колбеків карти (клік-хендлер підписується один раз).
-  const pageRef = useRef(page)
-  pageRef.current = page
+  // Дзеркало для колбека карти (клік-хендлер підписується один раз).
   const selectedRef = useRef<number | null>(null)
   selectedRef.current = selectedFid
   const pendingScrollRef = useRef<number | null>(null)
@@ -87,7 +97,7 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
     scrollRef.current?.querySelector(`[data-fid="${fid}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [])
 
-  /** Вибір кліком по точці на карті: підсвітка + розгорнута таблиця + стрибок на сторінку + прокрутка. */
+  /** Вибір кліком по точці на карті: підсвітка + розгорнута таблиця + прокрутка. */
   const revealFromMap = useCallback(
     async (fid: number) => {
       if (selectedRef.current === fid) {
@@ -97,27 +107,19 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
       setCollapsed(false)
       setSelectedFid(fid)
       await highlightFid(fid)
-      try {
-        const targetPage = await findEvidencePage(view, layer, fid)
-        if (targetPage < 0) return
-        if (targetPage === pageRef.current) {
-          scrollToRow(fid)
-        } else {
-          pendingScrollRef.current = fid
-          setPage(targetPage)
-        }
-      } catch {
-        /* стрибок на сторінку необовʼязковий — підсвітка вже є */
-      }
+      // Усі рядки завантажені одним списком; pendingScrollRef повторно
+      // прокрутить після оновлення rows, якщо рядок ще не в DOM.
+      pendingScrollRef.current = fid
+      scrollToRow(fid)
     },
-    [view, layer, highlightFid, scrollToRow],
+    [highlightFid, scrollToRow],
   )
 
   useEffect(() => {
-    setPage(0)
     setDrafts({})
     setRowError({})
     setSelectedFid(null)
+    setSort(null)
     pendingScrollRef.current = null
     highlightRef.current?.remove()
     highlightRef.current = null
@@ -133,30 +135,30 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
     }
   }, [])
 
-  const loadPage = useCallback(async () => {
+  const loadRows = useCallback(async () => {
     if (!taskCode) {
       setRows([])
       setTotal(0)
+      setTruncated(false)
       return
     }
     setLoading(true)
     setError(null)
     try {
-      const result = await queryEvidencePage(view, layer, page)
+      const result = await queryEvidenceRows(view, layer)
       setRows(result.rows)
       setTotal(result.total)
-      const maxPage = Math.max(0, Math.ceil(result.total / EVIDENCE_PAGE_SIZE) - 1)
-      if (page > maxPage) setPage(maxPage)
+      setTruncated(result.truncated)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не вдалося завантажити таблицю.')
     } finally {
       setLoading(false)
     }
-  }, [view, layer, page, taskCode])
+  }, [view, layer, taskCode])
 
   useEffect(() => {
-    void loadPage()
-  }, [loadPage])
+    void loadRows()
+  }, [loadRows])
 
   // Таблиця сама стежить за фільтром шару: task змінили будь-де — дані оновились.
   useEffect(() => {
@@ -168,7 +170,7 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
         () =>
           (layerView as unknown as { filter?: { where?: string } | null }).filter?.where ?? '',
         () => {
-          void loadPage()
+          void loadRows()
         },
       )
     })
@@ -176,15 +178,15 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
       alive = false
       watchHandle?.remove()
     }
-  }, [view, layer, loadPage])
+  }, [view, layer, loadRows])
 
   // Зовнішні правки (карта/Editor) — оновлюємо сторінку.
   useEffect(() => {
     const handle = layer.on('edits', () => {
-      void loadPage()
+      void loadRows()
     })
     return () => handle.remove()
-  }, [layer, loadPage])
+  }, [layer, loadRows])
 
   // Клік по точці evidence на карті — вибрати її рядок у таблиці.
   // Порожній клік вибір не скидає (для цього є кнопка Clear).
@@ -393,7 +395,7 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
         legend_decr: draft.legend_decr.slice(0, EVIDENCE_DESCR_MAX),
       })
       cancelEdit(row.fid)
-      await loadPage()
+      await loadRows()
       onSaved()
     } catch (err) {
       setRowError((prev) => ({
@@ -405,8 +407,6 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
     }
   }
 
-  const from = total === 0 ? 0 : page * EVIDENCE_PAGE_SIZE + 1
-  const to = Math.min(total, (page + 1) * EVIDENCE_PAGE_SIZE)
   // Випадайка показує лише точкові знаки, дозволені для шару evidence.
   const evidenceSymbols = (library?.symbols ?? []).filter(
     (symbol) => (symbol.geometry ?? 'point') === 'point' && (symbol.layers ?? []).includes('evidence'),
@@ -415,6 +415,59 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
   const angleEditable = (layer.fields ?? []).some(
     (field) => field.name.toLowerCase() === EVIDENCE_ANGLE_FIELD,
   )
+
+  const toggleSort = (key: SortKey) => {
+    setSort((prev) => (
+      prev?.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: 'asc' }
+    ))
+  }
+  const ariaSort = (key: SortKey): 'ascending' | 'descending' | 'none' => (
+    sort?.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
+  )
+
+  const sortedRows = useMemo(() => {
+    if (!sort) return rows
+    const dir = sort.dir === 'asc' ? 1 : -1
+    const value = (row: EvidenceRow): string => {
+      switch (sort.key) {
+        case 'symbol':
+          return symbolDisplayName(library, row.symbol_code) || row.symbol_code
+        case 'angle':
+          return row.symbol_angle
+        case 'descr':
+          return row.legend_decr
+        case 'category':
+          return categoryLabel(row.category)
+        case 'type':
+          return row.type_name
+        case 'x':
+          return row.coord_x
+        case 'y':
+          return row.coord_y
+        case 'evidence':
+          return row.evidence
+        default:
+          return ''
+      }
+    }
+    const numeric = sort.key === 'angle' || sort.key === 'x' || sort.key === 'y'
+    return [...rows].sort((left, right) => {
+      const a = value(left)
+      const b = value(right)
+      const aEmpty = a.trim() === ''
+      const bEmpty = b.trim() === ''
+      // Порожні значення завжди внизу, незалежно від напрямку.
+      if (aEmpty || bEmpty) return aEmpty === bEmpty ? 0 : aEmpty ? 1 : -1
+      if (numeric) {
+        const na = Number(a.replace(',', '.'))
+        const nb = Number(b.replace(',', '.'))
+        if (Number.isFinite(na) && Number.isFinite(nb)) return (na - nb) * dir
+      }
+      return a.localeCompare(b, 'uk', { numeric: true, sensitivity: 'base' }) * dir
+    })
+  }, [rows, sort, library])
 
   return (
     <section
@@ -437,7 +490,13 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
         </button>
         <strong>EVIDENCE</strong>
         <span className="evidence-count">
-          {loading ? 'Завантаження…' : total === 0 ? 'Немає записів' : `${from}–${to} з ${total}`}
+          {loading
+            ? 'Завантаження…'
+            : total === 0
+              ? 'Немає записів'
+              : truncated
+                ? `показано ${rows.length} з ${recordsLabel(total)}`
+                : recordsLabel(total)}
         </span>
         <span className="evidence-pager">
           <button
@@ -456,7 +515,7 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
           >
             Clear
           </button>
-          <button aria-label="Оновити" disabled={loading} onClick={() => void loadPage()}>
+          <button aria-label="Оновити" disabled={loading} onClick={() => void loadRows()}>
             ↻
           </button>
         </span>
@@ -467,18 +526,34 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
           <thead>
             <tr>
               <th className="col-actions" />
-              <th className="col-symbol">Умовний знак</th>
-              <th className="col-angle">Кут,°</th>
-              <th className="col-descr">Підпис в легенді</th>
-              <th className="col-category">Категорія</th>
-              <th className="col-type">Тип точки</th>
-              <th className="col-x">X</th>
-              <th className="col-y">Y</th>
-              <th className="col-evidence">Опис доказу</th>
+              <th className="col-symbol" aria-sort={ariaSort('symbol')}>
+                <SortHeader label="Умовний знак" active={sort?.key === 'symbol'} dir={sort?.dir} onClick={() => toggleSort('symbol')} />
+              </th>
+              <th className="col-angle" aria-sort={ariaSort('angle')}>
+                <SortHeader label="Кут,°" active={sort?.key === 'angle'} dir={sort?.dir} onClick={() => toggleSort('angle')} />
+              </th>
+              <th className="col-descr" aria-sort={ariaSort('descr')}>
+                <SortHeader label="Підпис в легенді" active={sort?.key === 'descr'} dir={sort?.dir} onClick={() => toggleSort('descr')} />
+              </th>
+              <th className="col-category" aria-sort={ariaSort('category')}>
+                <SortHeader label="Категорія" active={sort?.key === 'category'} dir={sort?.dir} onClick={() => toggleSort('category')} />
+              </th>
+              <th className="col-type" aria-sort={ariaSort('type')}>
+                <SortHeader label="Тип точки" active={sort?.key === 'type'} dir={sort?.dir} onClick={() => toggleSort('type')} />
+              </th>
+              <th className="col-x" aria-sort={ariaSort('x')}>
+                <SortHeader label="X" active={sort?.key === 'x'} dir={sort?.dir} onClick={() => toggleSort('x')} />
+              </th>
+              <th className="col-y" aria-sort={ariaSort('y')}>
+                <SortHeader label="Y" active={sort?.key === 'y'} dir={sort?.dir} onClick={() => toggleSort('y')} />
+              </th>
+              <th className="col-evidence" aria-sort={ariaSort('evidence')}>
+                <SortHeader label="Опис доказу" active={sort?.key === 'evidence'} dir={sort?.dir} onClick={() => toggleSort('evidence')} />
+              </th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
+            {sortedRows.map((row) => {
               const draft = drafts[row.fid]
               const editing = !!draft
               const unknownCode =
@@ -625,6 +700,30 @@ export default function EvidenceTable({ view, layer, taskCode, onSaved }: Props)
         </table>
       </div>
     </section>
+  )
+}
+
+function SortHeader({
+  label,
+  active,
+  dir,
+  onClick,
+}: {
+  label: string
+  active: boolean
+  dir?: 'asc' | 'desc'
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`sort-header${active ? ' active' : ''}`}
+      onClick={onClick}
+      title={`Сортувати за: ${label}`}
+    >
+      <span>{label}</span>
+      <span className="sort-arrow" aria-hidden="true">{active ? (dir === 'asc' ? '▲' : '▼') : '↕'}</span>
+    </button>
   )
 }
 
